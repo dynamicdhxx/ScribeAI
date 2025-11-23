@@ -60,7 +60,16 @@ export default function SessionsPage() {
                 sessionId={sessionId} 
                 onSessionId={setSessionId} 
                 onState={setState} 
-                onTranscript={(t) => setTranscript((prev) => `${prev}\n${t}`)} 
+                onTranscript={(text, options) => 
+                  setTranscript((prev) => {
+                    if (options?.replace) {
+                      return text;
+                    }
+                    if (!prev) return text;
+                    if (!text) return prev;
+                    return `${prev}\n${text}`;
+                  })
+                } 
               />
               <TranscriptPanel transcript={transcript} />
               

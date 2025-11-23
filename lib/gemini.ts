@@ -49,6 +49,8 @@ Example output:
  */
 export async function transcribeChunk(buffer: Buffer, mimeType = "audio/webm", prompt?: string): Promise<TranscriptionResult> {
     try {
+        console.log(`🎙️ Calling Gemini API for transcription (${buffer.length} bytes, ${mimeType})...`);
+        
         const response = await model.generateContent({
             contents: [
                 {
@@ -62,12 +64,14 @@ export async function transcribeChunk(buffer: Buffer, mimeType = "audio/webm", p
         });
 
         const transcriptText = response.response.text();
+        console.log(`✅ Gemini API returned transcription (${transcriptText.length} chars)`);
+        
         return {
             text: transcriptText || "[No transcription available]",
             confidence: 0.9
         };
     } catch (error) {
-        console.error("Transcription error:", error);
+        console.error("❌ Transcription error:", error);
         return {
             text: "[Transcription failed]",
             confidence: 0.0
@@ -98,7 +102,7 @@ export async function summarizeTranscript(transcript: string): Promise<string> {
     
     if (!cleanedTranscript || cleanedTranscript.length < 10) {
         console.warn("⚠️ Transcript is empty or too short for summarization");
-        return "No content recorded. Session was too short or no audio was captured.";
+        throw new Error("Transcript is empty or too short for summarization");
     }
     
     console.log(`📝 Summarizing transcript (${cleanedTranscript.length} chars)...`);
@@ -109,7 +113,21 @@ export async function summarizeTranscript(transcript: string): Promise<string> {
                 role: "user",
                 parts: [
                     {
-                        text: `Summarize the following transcript in clean, readable plain text. Do NOT use any markdown formatting - no asterisks (*), no bold (**), no special symbols. Write in simple paragraphs. If listing items, use simple dashes (-) at the start of lines. Focus on: key points, important discussions, decisions made, and action items.\n\n${cleanedTranscript}`
+                        text: `Summarize this meeting using the exact format below (plain text only, no markdown or extra commentary):
+
+Key Points:
+- ...
+
+Action Items:
+- ...
+
+Decisions:
+- ...
+
+Summarize this meeting: key points, action items, decisions.
+
+Transcript:
+${cleanedTranscript}`
                     }
                 ]
             }

@@ -16,6 +16,7 @@ type SessionContext = {
   state: RecordingState;
   chunkCount: number;
   lastFlushTime: number;
+  processingChain: Promise<void>;
 };
 
 const sessions = new Map<string, SessionContext>();
@@ -108,6 +109,16 @@ async function flushTranscriptToDatabase(sessionId: string) {
  * ```
  */
 export function registerRecordingHandlers(socket: Socket) {
+  async function waitForAllChunks(ctx: SessionContext) {
+    while (true) {
+      const activeChain = ctx.processingChain;
+      await activeChain;
+      if (activeChain === ctx.processingChain) {
+        break;
+      }
+    }
+  }
+
   // ============================================
   // DISCONNECT: Cleanup and flush on disconnect
   // ============================================
@@ -144,6 +155,7 @@ export function registerRecordingHandlers(socket: Socket) {
         state: "recording",
         chunkCount: 0,
         lastFlushTime: Date.now(),
+        processingChain: Promise.resolve(),
       });
       
       await prisma.session.upsert({
@@ -180,41 +192,50 @@ export function registerRecordingHandlers(socket: Socket) {
       return;
     }
 
-    try {
-      const buffer = normalizeChunk(chunk);
-      const wavBuffer = await convertWebmToWav(buffer);
-      ctx.chunkCount++;
-      console.log(`🎤 Processing chunk #${ctx.chunkCount} for session ${sessionId} (webm ${buffer.length} bytes → wav ${wavBuffer.length} bytes)`);
-      
-      const result = await transcribeChunk(wavBuffer, "audio/wav");
-      ctx.transcript.push(result.text);
-      const preview = result.text.replace(/\s+/g, " ").slice(0, 80);
-      console.log(`📝 Transcript snippet (#${ctx.chunkCount}): ${preview}${preview.length === 80 ? "..." : ""}`);
-      
-      // Periodic flush: every N chunks OR every N minutes (whichever comes first)
-      const timeSinceFlush = Date.now() - ctx.lastFlushTime;
-      const shouldFlush = ctx.chunkCount % FLUSH_INTERVAL === 0 || timeSinceFlush >= FLUSH_TIME_MS;
-      
-      if (shouldFlush && ctx.transcript.length > 0) {
-        console.log(`⏰ Flush triggered: ${ctx.chunkCount} chunks or ${Math.round(timeSinceFlush / 1000)}s elapsed`);
-        await flushTranscriptToDatabase(sessionId);
-      }
-      
-      const payload = {
-        text: result.text,
-        confidence: result.confidence,
-      };
+    const processChunk = async () => {
+      try {
+        const buffer = normalizeChunk(chunk);
+        const wavBuffer = await convertWebmToWav(buffer);
+        ctx.chunkCount++;
+        console.log(`🎤 Processing chunk #${ctx.chunkCount} for session ${sessionId} (webm ${buffer.length} bytes → wav ${wavBuffer.length} bytes)`);
+        
+        const result = await transcribeChunk(wavBuffer, "audio/wav");
+        
+        if (!result.text || result.text.trim().length === 0) {
+          console.warn(`⚠️ Empty transcription result for chunk #${ctx.chunkCount}`);
+        } else {
+          ctx.transcript.push(result.text);
+          const preview = result.text.replace(/\s+/g, " ").slice(0, 80);
+          console.log(`📝 Transcript snippet (#${ctx.chunkCount}): ${preview}${preview.length === 80 ? "..." : ""}`);
+        }
+        
+        // Periodic flush: every N chunks OR every N minutes (whichever comes first)
+        const timeSinceFlush = Date.now() - ctx.lastFlushTime;
+        const shouldFlush = ctx.chunkCount % FLUSH_INTERVAL === 0 || timeSinceFlush >= FLUSH_TIME_MS;
+        
+        if (shouldFlush && ctx.transcript.length > 0) {
+          console.log(`⏰ Flush triggered: ${ctx.chunkCount} chunks or ${Math.round(timeSinceFlush / 1000)}s elapsed`);
+          await flushTranscriptToDatabase(sessionId);
+        }
+        
+        const payload = {
+          text: result.text,
+          confidence: result.confidence,
+        };
 
-      // Emit to current socket (recording user)
-      socket.emit("transcript", payload);
-      // Emit to other listeners connected to same session
-      socket.to(sessionId).emit("transcript", payload);
-      
-      console.log(`✅ Chunk #${ctx.chunkCount} transcribed for session ${sessionId}`);
-    } catch (error) {
-      console.error(`❌ Transcription error for session ${sessionId}:`, error);
-      socket.to(sessionId).emit("state", "error");
-    }
+        // Emit to current socket (recording user)
+        socket.emit("transcript", payload);
+        // Emit to other listeners connected to same session
+        socket.to(sessionId).emit("transcript", payload);
+        
+        console.log(`✅ Chunk #${ctx.chunkCount} transcribed for session ${sessionId}`);
+      } catch (error) {
+        console.error(`❌ Transcription error for session ${sessionId}:`, error);
+        socket.to(sessionId).emit("state", "error");
+      }
+    };
+
+    ctx.processingChain = ctx.processingChain.then(processChunk);
   });
 
   // ============================================
@@ -288,7 +309,11 @@ export function registerRecordingHandlers(socket: Socket) {
       ctx.state = "processing";
       socket.to(sessionId).emit("state", "processing");
 
+      console.log("⏳ Waiting for pending chunks to finish before summarization...");
+      await waitForAllChunks(ctx);
+
       // Final flush before summarization
+      console.log(`📋 In-memory transcript before flush: ${ctx.transcript.length} chunks`);
       if (ctx.transcript.length > 0) {
         await flushTranscriptToDatabase(sessionId);
       }
@@ -298,7 +323,7 @@ export function registerRecordingHandlers(socket: Socket) {
       const fullTranscript = session?.transcript || "";
       
       console.log(`🔄 Generating summary for session ${sessionId}...`);
-      console.log(`📊 Total chunks: ${ctx.chunkCount}, Full transcript: ${fullTranscript.length} chars`);
+      console.log(`📊 Total chunks processed: ${ctx.chunkCount}, Full transcript from DB: ${fullTranscript.length} chars`);
 
       let summary = "No summary available.";
       try {

@@ -15,7 +15,7 @@ type Props = {
     sessionId: string | null;
     onSessionId: (id: string) => void;
     onState: (state: string) => void;
-    onTranscript: (text: string) => void;
+    onTranscript: (text: string, options?: { replace?: boolean }) => void;
 };
 
 export function SessionControls({ sessionId, onSessionId, onState, onTranscript }: Props) {
@@ -42,7 +42,7 @@ export function SessionControls({ sessionId, onSessionId, onState, onTranscript 
         socket.on("transcript", (payload: { text: string }) => onTranscript(payload.text));
         socket.on("completed", ({ transcript, summary }) => {
             send({ type: "PROCESSING_COMPLETE" });
-            onTranscript(`${transcript}\n---\n${summary}`);
+            onTranscript(`${transcript}\n---\n${summary}`, { replace: true });
         });
         return () => {
             socket.off("state");
@@ -59,6 +59,7 @@ export function SessionControls({ sessionId, onSessionId, onState, onTranscript 
             });
             const { sessionId: newId } = await response.json();
             onSessionId(newId);
+            onTranscript("", { replace: true });
             send({ type: "START", sessionId: newId });
             socketRef.current.emit("start", { sessionId: newId, userId: "demo-user" });
             await startRecording(newId);
